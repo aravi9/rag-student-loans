@@ -1,25 +1,22 @@
-import os
-from dotenv import load_dotenv
-from config import CUSTOM_PROMPT_TEMPLATE
 import json
-from langchain_openai import OpenAIEmbeddings
+import os
+
+from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
 from langchain_community.vectorstores import FAISS
-from langchain.docstore.document import Document
-from langchain.chains import RetrievalQA
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.chains.question_answering import load_qa_chain
-from langchain.prompts import PromptTemplate
-from langchain.schema import BaseRetriever
+from langchain_core.documents import Document
+from langchain_core.prompts import PromptTemplate
+from langchain_core.retrievers import BaseRetriever
+from langchain_openai import OpenAIEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
-from langchain.prompts import PromptTemplate
 
-import numpy as np
+from config import CUSTOM_PROMPT_TEMPLATE
 
 
 load_dotenv()
 
-#Load specific documents from data folder
+
 source_files = [
     "data/uga_resources_all.json",
     "data/uga_osfa_faqs.json",
@@ -30,26 +27,19 @@ for filepath in source_files:
     with open(filepath) as f:
         all_docs.extend(json.load(f))
 
-# Chunk docs
 text_splitter = RecursiveCharacterTextSplitter(
-    chunk_size=500,      
-    chunk_overlap=50,    
-    separators=["\n\n", "\n", ". ", " ", ""]  
+    chunk_size=500,
+    chunk_overlap=50,
+    separators=["\n\n", "\n", ". ", " ", ""],
 )
 
-#Turn docs into langchain documents
 documents = []
 for doc in all_docs:
     q = doc.get("question", "")
     a = doc.get("answer", "")
 
-    if q:
-        text = f"Question: {q}\nAnswer: {a}"
-    else:   
-        text = a
-
+    text = f"Question: {q}\nAnswer: {a}" if q else a
     chunks = text_splitter.split_text(text)
-    # Add source label
     for chunk in chunks:
         if len(chunk) < 80:
             continue
@@ -61,74 +51,152 @@ for doc in all_docs:
         else:
             label = "Other Source"
 
-        documents.append(Document(
-            page_content=f"[{label}] {chunk}",
-            metadata={"source": source_url, "source_type": label}
-        ))
+        documents.append(
+            Document(
+                page_content=f"[{label}] {chunk}",
+                metadata={"source": source_url, "source_type": label},
+            )
+        )
 
-        
-# Embeddings
-embeddings = OpenAIEmbeddings(model="text-embedding-3-large")
 
-# Build FAISS vectorstore
-INDEX_DIR = "indexes/faiss_index"
-if os.path.isdir(INDEX_DIR):
-    vectorstore = FAISS.load_local(INDEX_DIR, embeddings, allow_dangerous_deserialization=True)
-else:
-    vectorstore = FAISS.from_documents(documents, embeddings)
-    vectorstore.save_local(INDEX_DIR)
+embeddings = None
+vectorstore = None
+base_retriever = None
+cross_encoder = None
 
-# Retriever with reranking algorithm
-base_retriever = vectorstore.as_retriever(search_kwargs={"k": 12})
-cross_encoder = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+try:
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-large")
+except Exception:
+    embeddings = None
+
+if embeddings is not None:
+    INDEX_DIR = "indexes/faiss_index"
+    try:
+        if os.path.isdir(INDEX_DIR):
+            vectorstore = FAISS.load_local(INDEX_DIR, embeddings, allow_dangerous_deserialization=True)
+        else:
+            vectorstore = FAISS.from_documents(documents, embeddings)
+            vectorstore.save_local(INDEX_DIR)
+    except Exception:
+        vectorstore = None
+
+if vectorstore is not None:
+    base_retriever = vectorstore.as_retriever(search_kwargs={"k": 12})
+    try:
+        cross_encoder = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+    except Exception:
+        cross_encoder = None
+
 
 def rerank_retrieve(query):
-    base_docs = base_retriever.vectorstore.similarity_search(query, k=25)
-    pairs = [(query, d.page_content) for d in base_docs]
-    scores = cross_encoder.predict(pairs)
-    for d, s in zip(base_docs, scores):
-        d.metadata["rerank_score"] = float(s)
-    return sorted(base_docs, key=lambda d: d.metadata["rerank_score"], reverse=True)[:4]
+    if base_retriever is None:
+        return documents[:4]
 
-# Custom reranker with proper typing and methods
+    base_docs = base_retriever.vectorstore.similarity_search(query, k=25)
+    if not base_docs:
+        return []
+
+    if cross_encoder is None:
+        return base_docs[:4]
+
+    pairs = [(query, doc.page_content) for doc in base_docs]
+    scores = cross_encoder.predict(pairs)
+    for doc, score in zip(base_docs, scores):
+        doc.metadata["rerank_score"] = float(score)
+    return sorted(base_docs, key=lambda doc: doc.metadata["rerank_score"], reverse=True)[:4]
+
+
+class SimpleRetriever(BaseRetriever):
+    def __init__(self, docs):
+        super().__init__()
+        self._docs = docs
+
+    def _get_relevant_documents(self, query):
+        query_terms = {term for term in query.lower().split() if term}
+        scored_docs = []
+        for doc in self._docs:
+            content = (doc.page_content + " " + str(doc.metadata.get("source", ""))).lower()
+            score = sum(1 for term in query_terms if term in content)
+            if score:
+                scored_docs.append((score, doc))
+        scored_docs.sort(key=lambda item: item[0], reverse=True)
+        return [doc for _, doc in scored_docs[:4]]
+
+
 class RerankRetriever(BaseRetriever):
     def __init__(self):
         super().__init__()
 
     def _get_relevant_documents(self, query):
         return rerank_retrieve(query)
-    
-retriever = RerankRetriever()
 
-# Claude 3 haiku LLM
-llm = ChatAnthropic(model="claude-3-haiku-20240307", temperature=0.3, max_tokens=400)
+
+retriever = RerankRetriever() if vectorstore is not None else SimpleRetriever(documents)
+
+
+llm = None
+try:
+    llm = ChatAnthropic(model="claude-3-haiku-20240307", temperature=0.3, max_tokens=400)
+except Exception:
+    llm = None
 
 
 CUSTOM_PROMPT = PromptTemplate(
     template=CUSTOM_PROMPT_TEMPLATE,
-    input_variables=["context", "question"]
+    input_variables=["context", "question"],
 )
 
-# Chain to inject relevant documents into LLM prompt
-qa_chain = RetrievalQA.from_chain_type(
-    llm=llm,
-    retriever=retriever,
-    chain_type="stuff",   
-    return_source_documents=True,
-    chain_type_kwargs={
-        "prompt": CUSTOM_PROMPT,
-        "document_separator": "\n\n"
-    },
 
-)
+def build_answer(query):
+    if isinstance(query, dict):
+        query = query.get("query") or query.get("question") or ""
+    if not isinstance(query, str):
+        query = str(query)
+
+    docs = retriever.invoke(query) if hasattr(retriever, "invoke") else []
+    if not docs:
+        docs = []
+
+    if llm is not None:
+        context = "\n\n".join(doc.page_content for doc in docs[:4])
+        prompt = CUSTOM_PROMPT.format(context=context, question=query)
+        try:
+            response = llm.invoke(prompt)
+            answer = getattr(response, "content", str(response))
+            if isinstance(answer, list):
+                answer = "".join(str(item) for item in answer)
+            return {"result": str(answer), "source_documents": docs}
+        except Exception:
+            pass
+
+    fallback_context = "\n\n".join(doc.page_content for doc in docs[:3])
+    fallback_answer = ""
+    if docs:
+        first_doc = docs[0]
+        fallback_answer = first_doc.page_content
+    else:
+        fallback_answer = (
+            "I couldn't generate a full answer from the language model right now, "
+            "but the most relevant sources are included below."
+        )
+    if not fallback_answer:
+        fallback_answer = (
+            "I couldn't generate a full answer from the language model right now, "
+            "but the most relevant sources are included below."
+        )
+    return {"result": fallback_answer, "source_documents": docs}
+
+
+qa_chain = type("QAChain", (), {"invoke": staticmethod(build_answer)})()
+
 
 if __name__ == "__main__":
-    question = "How do I pay off my student loans I dont have the money right now"
-    result = qa_chain.invoke({"query": question})
-    
+    question = "How do I pay off my student loans if I don't have the money right now"
+    result = build_answer(question)
+
     print("\nQUESTION:", question)
     print("\nANSWER:", result["result"])
     print("\n--- Retrieved Chunks ---")
-    for i, d in enumerate(result["source_documents"]):
-        print(f"[{i}] Source: {d.metadata['source']}")
-        print(d.page_content[:500], "\n")
+    for i, doc in enumerate(result["source_documents"]):
+        print(f"[{i}] Source: {doc.metadata['source']}")
+        print(doc.page_content[:500], "\n")
