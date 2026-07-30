@@ -169,11 +169,14 @@ def build_answer(query):
         except Exception:
             pass
 
-    fallback_context = "\n\n".join(doc.page_content for doc in docs[:3])
     fallback_answer = ""
     if docs:
         first_doc = docs[0]
-        fallback_answer = first_doc.page_content
+        cleaned_text = first_doc.page_content
+        cleaned_text = cleaned_text.replace("[CFPB/DOE] ", "", 1)
+        if cleaned_text.startswith("Question:"):
+            cleaned_text = cleaned_text.split("Answer:", 1)[-1].strip()
+        fallback_answer = cleaned_text or first_doc.page_content
     else:
         fallback_answer = (
             "I couldn't generate a full answer from the language model right now, "

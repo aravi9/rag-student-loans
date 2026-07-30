@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1)
+    question: str = Field(...)
 
 
 class AskResponse(BaseModel):
@@ -44,25 +44,38 @@ def health_check() -> str:
             event.preventDefault();
             const question = document.getElementById('question').value;
             result.innerHTML = 'Loading...';
-            const response = await fetch('/ask', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ question })
-            });
-            const data = await response.json();
-            if (!response.ok) {
-              result.innerHTML = '<pre>' + JSON.stringify(data, null, 2) + '</pre>';
-              return;
-            }
-            const sources = data.sources || [];
-            let html = '<h3>Answer</h3><pre>' + (data.answer || '') + '</pre>';
-            if (sources.length) {
-              html += '<h3>Sources</h3>';
-              for (const source of sources) {
-                html += '<div class="source"><strong>' + (source.source || 'Unknown') + '</strong><br/>' + (source.content || '') + '</div>';
+              try {
+              const response = await fetch('/ask', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ question })
+              });
+
+              let data;
+              try {
+                data = await response.json();
+              } catch (jsonError) {
+                throw new Error('Server returned invalid JSON');
               }
+
+              if (!response.ok) {
+                const detail = data.detail || data.message || JSON.stringify(data);
+                result.innerHTML = '<pre>Error: ' + (detail || 'Unknown error') + '</pre>';
+                return;
+              }
+
+              const sources = Array.isArray(data.sources) ? data.sources : [];
+              let html = '<h3>Answer</h3><pre>' + (data.answer || '') + '</pre>';
+              if (sources.length) {
+                html += '<h3>Sources</h3>';
+                for (const source of sources) {
+                  html += '<div class="source"><strong>' + (source.source || 'Unknown') + '</strong><br/>' + (source.content || '') + '</div>';
+                }
+              }
+              result.innerHTML = html;
+            } catch (err) {
+              result.innerHTML = '<pre>Request failed: ' + err.message + '</pre>';
             }
-            result.innerHTML = html;
           });
         </script>
       </body>
@@ -88,14 +101,30 @@ def ask_question(payload: AskRequest) -> AskResponse:
 
     try:
         result = qa_chain.invoke({"query": question})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Failed to generate an answer") from exc
 
-    answer = result.get("result", "")
-    source_documents = result.get("source_documents", [])
-    sources = []
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=500, detail="RAG pipeline returned an invalid result")
 
+    answer = result.get("result")
+    if answer is None:
+        raise HTTPException(status_code=500, detail="RAG pipeline did not return an answer")
+
+    source_documents = result.get("source_documents")
+    if source_documents is None:
+        source_documents = []
+
+    if not isinstance(source_documents, list):
+        raise HTTPException(status_code=500, detail="RAG pipeline returned invalid source documents")
+
+    sources = []
     for doc in source_documents:
+        if not hasattr(doc, "metadata") or not hasattr(doc, "page_content"):
+            continue
+
         metadata = getattr(doc, "metadata", {}) or {}
         sources.append(
             {
@@ -104,4 +133,7 @@ def ask_question(payload: AskRequest) -> AskResponse:
             }
         )
 
-    return AskResponse(answer=answer, sources=sources)
+    try:
+        return AskResponse(answer=answer, sources=sources)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to serialize the response") from exc
