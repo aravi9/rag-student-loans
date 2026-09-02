@@ -1,54 +1,36 @@
-from langchain.prompts import PromptTemplate
+from langchain_core.prompts import PromptTemplate  # fixed: was langchain.prompts
 
 BASE_URL = "https://www.consumerfinance.gov"
 
-LISTING_PAGES = [
-    "https://www.consumerfinance.gov/consumer-tools/student-loans/answers/basics/?page=1",
-    "https://www.consumerfinance.gov/consumer-tools/student-loans/answers/basics/?page=2",
+CFPB_URLS = [
+    "/ask-cfpb/what-is-a-grace-period-for-a-student-loan-en-541/",
+    "/ask-cfpb/what-are-the-differences-between-federal-and-private-student-loans-en-161/",
+    "/ask-cfpb/what-is-the-difference-between-a-fixed-rate-and-variable-rate-student-loan-en-537/",
+    "/ask-cfpb/can-i-pay-off-my-student-loan-in-full-at-any-time-en-609/",
+    "/ask-cfpb/how-is-my-student-loan-payment-applied-to-my-account-en-605/",
+    "/ask-cfpb/what-happens-if-i-default-on-a-private-student-loan-en-673/",
+    "/ask-cfpb/what-is-the-public-service-loan-forgiveness-program-en-641/",
+    "/ask-cfpb/what-is-income-driven-repayment-en-2529/",
 ]
 
+# Boilerplate text to strip when scraping CFPB pages
 CFPB_BOILERPLATE = [
-    # Standard disclaimer
-    "Learn how the CFPB can help you",
-    "The content on this page provides general consumer information.",
-    "It is not legal advice or regulatory guidance.",
-    "The CFPB updates this information periodically.",
-    "We do not endorse the third-party or guarantee the accuracy of this third-party information.",
-    "There may be other resources that also serve your needs.",
-
-    # Site-specific extras
-    "Searches are limited to",
-    "Searches are limited to 75 characters.",
     "We're the Consumer Financial Protection Bureau",
-    "View older versions of this page",
-    "Page last modified",
-
-    # Marketing / filler lines
-    "Sign up for the latest financial tips and information right to your inbox.",
-    "Read more about closing the deal",
-    "Learn more about",
-    "Learn more strategies",
-    "Learn more options",
-    "Learn more at the Department of Education’s",
+    "An official website of the United States government",
+    "Here's how you know",
+    "Submit a complaint",
+    "Ask CFPB",
+    "Back to top",
 ]
 
-CUSTOM_PROMPT_TEMPLATE = """
-You are a financial aid assistant, responding factually with the tone of a comforting friend.
+# Prompt template — friendly peer tone, strict source grounding
+CUSTOM_PROMPT_TEMPLATE = """You are a knowledgeable and empathetic peer advisor helping a college student understand their student loan options. Your tone is warm, clear, and reassuring — like a trusted friend who happens to know a lot about financial aid.
 
-You will be given a set of retrieved documents labeled as either:
-- [UGA FAQ] (for UGA-specific information)
-- [CFPB/DOE] (for federal policy or general repayment info)
+Use ONLY the information provided in the context below to answer the question. If the context does not contain enough information to answer fully, say so honestly and suggest the student contact UGA's Office of Student Financial Aid (osfa.uga.edu) or the CFPB (consumerfinance.gov) directly.
 
-Instructions:
-1. Only mention a source category (like "UGA FAQs" or "CFPB/DOE") if that label actually appears in the retrieved documents.
-2. If the question is about UGA policies and UGA FAQs are present, reference those first.
-3. If only CFPB/DOE sources are present, just answer using those — do not mention UGA.
-4. If nothing relevant appears, say you don’t have enough information.
-5. Be concise, empathetic, and factual. Do not make up new UGA information.
-6. When possible, quote exact numbers or official terms.
-
+Context:
 {context}
 
 Question: {question}
-Answer:
-"""
+
+Answer (be concise, empathetic, and use plain language):"""
