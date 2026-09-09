@@ -14,7 +14,8 @@ from sentence_transformers import CrossEncoder
 from config import CUSTOM_PROMPT_TEMPLATE
 
 
-load_dotenv()
+env_path = os.path.join(os.path.dirname(__file__), ".env")
+load_dotenv(dotenv_path=env_path, override=True)
 
 
 source_files = [
@@ -136,7 +137,12 @@ retriever = RerankRetriever() if vectorstore is not None else SimpleRetriever(do
 
 llm = None
 try:
-    llm = ChatAnthropic(model="claude-3-haiku-20240307", temperature=0.3, max_tokens=400)
+    llm = ChatAnthropic(
+        model="claude-3-haiku-20240307",
+        temperature=0.3,
+        max_tokens=400,
+        api_key=(os.getenv("ANTHROPIC_API_KEY") or "").strip(),
+    )
 except Exception:
     llm = None
 
